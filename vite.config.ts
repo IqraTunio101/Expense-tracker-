@@ -5,8 +5,14 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(({mode}) => {
+  const repoName = process.env.GITHUB_REPOSITORY?.split('/')[1];
+  const rawBase =
+    process.env.VITE_BASE_PATH ||
+    (repoName ? `/${repoName}/` : '/Expense-tracker-/');
+  const prodBase = `/${rawBase.replace(/^\/+|\/+$/g, '')}/`.replace('//', '/');
+
   return {
-    base: mode === 'production' ? '/Expense-tracker/' : '/',
+    base: mode === 'production' ? prodBase : '/',
     plugins: [
       react(),
       tailwindcss(),

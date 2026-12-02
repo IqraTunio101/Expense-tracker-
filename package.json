@@ -2,7 +2,7 @@
   "name": "react-example",
   "private": true,
   "version": "0.0.0",
-  "homepage": "https://IqraTunio101.github.io/Expense-tracker",
+  "homepage": "https://IqraTunio101.github.io/Expense-tracker-",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",

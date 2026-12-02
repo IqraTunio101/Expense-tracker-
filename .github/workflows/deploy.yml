@@ -35,13 +35,16 @@ jobs:
             npm install --no-audit --no-fund
           fi
 
-      - name: Build production bundle
-        run: npm run build
-
       - name: Setup Pages
+        id: pages
         uses: actions/configure-pages@v5
         with:
           enablement: true
+
+      - name: Build production bundle
+        env:
+          VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}/
+        run: npm run build
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
