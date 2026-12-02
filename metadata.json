@@ -1,0 +1,6 @@
+{
+  "name": "PennyWise AI",
+  "description": "Smart personal finance and expense tracker with real-time budgeting, savings goals, analytics, receipt scanning, voice entry, and Gemini AI financial insights.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
