@@ -3,6 +3,7 @@ import { ArrowRight, Eye, EyeOff, KeyRound, Lock, Mail, Moon, Sun, User as UserI
 import { CurrencyCode, SUPPORTED_CURRENCIES, ThemeMode, UserProfile, UserSettings } from '../types';
 import { CURRENCY_MAP } from '../utils/currencies';
 import { api } from '../services/api';
+import authHeroImg from '../assets/images/auth_hero_fintech_1796235594678.jpg';
 
 type AuthMode = 'login' | 'signup' | 'forgot' | 'reset';
 
@@ -94,7 +95,7 @@ export function AuthView({ theme, onToggleTheme, onAuthenticated, onNotify }: Au
         <section className="lg:col-span-7 flex flex-col justify-between rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A]">
           <div className="relative h-72 lg:h-[380px] w-full bg-[#14243A] overflow-hidden">
             <img
-              src="/src/assets/images/auth_hero_fintech_1796235594678.jpg"
+              src={authHeroImg}
               alt="Personal finance ledger notebook and modern workspace"
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover"
