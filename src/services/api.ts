@@ -25,7 +25,24 @@ import {
   calculateFinancialSummary,
   getActiveTransactions,
 } from '../utils/finance';
+import {
+  createUserWithEmailAndPassword,
+  deleteUser,
+  onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile as updateFirebaseProfile,
+  User as FirebaseUser,
+} from 'firebase/auth';
 import defaultAvatarImg from '../assets/images/avatar_default_user_1796235593794.jpg';
+import {
+  firebaseAuth,
+  googleAuthProvider,
+  isFirebaseAuthSupported,
+  mapFirebaseAuthError,
+} from '../firebase';
 
 let inMemoryToken: string | null = null;
 let backendMode: 'unknown' | 'server' | 'static' = 'unknown';
@@ -35,7 +52,9 @@ export function setInMemoryToken(token: string | null) {
 }
 
 function normalizeAssetPath(imgPath: string): string {
-  if (!imgPath) return defaultAvatarImg;
+  if (!imgPath || imgPath.includes('avatar_default_user_1796235593794')) {
+    return defaultAvatarImg;
+  }
   if (imgPath.startsWith('/src/assets/')) {
     const base = import.meta.env.BASE_URL || '/';
     return `${base}${imgPath.slice(1)}`;
@@ -54,6 +73,33 @@ function normalizeUser(user: UserProfile): UserProfile {
 
 const STATIC_DB_KEY = 'pennywise_static_store_v1';
 const STATIC_SESSION_KEY = 'pennywise_static_session_v1';
+const memoryFallbackStore = new Map<string, string>();
+
+function safeGetItem(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return memoryFallbackStore.get(key) ?? null;
+  }
+}
+
+function safeSetItem(key: string, value: string): void {
+  memoryFallbackStore.set(key, value);
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // fallback to in-memory store when storage is restricted (e.g., content:// viewer)
+  }
+}
+
+function safeRemoveItem(key: string): void {
+  memoryFallbackStore.delete(key);
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
 
 interface StaticStoredUser extends UserProfile {
   passwordHash: string;
@@ -74,7 +120,7 @@ interface StaticDb {
 
 function readStaticDb(): StaticDb {
   try {
-    const raw = localStorage.getItem(STATIC_DB_KEY);
+    const raw = safeGetItem(STATIC_DB_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<StaticDb>;
       return {
@@ -106,7 +152,7 @@ function readStaticDb(): StaticDb {
 }
 
 function writeStaticDb(db: StaticDb): void {
-  localStorage.setItem(STATIC_DB_KEY, JSON.stringify(db));
+  safeSetItem(STATIC_DB_KEY, JSON.stringify(db));
 }
 
 function genId(prefix: string): string {
@@ -116,19 +162,98 @@ function genId(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 12)}${Date.now().toString(36)}`;
 }
 
+function fallbackSha256Hex(ascii: string): string {
+  const rightRotate = (value: number, amount: number) =>
+    (value >>> amount) | (value << (32 - amount));
+  const mathPow = Math.pow;
+  const maxWord = mathPow(2, 32);
+  let result = '';
+  const words: number[] = [];
+  const asciiBitLength = ascii.length * 8;
+  const hash: number[] = [];
+  const k: number[] = [];
+  let primeCounter = 0;
+  const isComposite: Record<number, number> = {};
+  for (let candidate = 2; primeCounter < 64; candidate++) {
+    if (!isComposite[candidate]) {
+      for (let i = 0; i < 313; i += candidate) isComposite[i] = candidate;
+      hash[primeCounter] = (mathPow(candidate, 0.5) * maxWord) | 0;
+      k[primeCounter++] = (mathPow(candidate, 1 / 3) * maxWord) | 0;
+    }
+  }
+  ascii += '\x80';
+  while ((ascii.length % 64) - 56) ascii += '\x00';
+  for (let i = 0; i < ascii.length; i++) {
+    const j = ascii.charCodeAt(i);
+    words[i >> 2] |= j << (((3 - i) % 4) * 8);
+  }
+  words[words.length] = (asciiBitLength / maxWord) | 0;
+  words[words.length] = asciiBitLength;
+  for (let j = 0; j < words.length; ) {
+    const w = words.slice(j, (j += 16));
+    const oldHash = hash.slice(0);
+    for (let i = 0; i < 64; i++) {
+      const w15 = w[i - 15];
+      const w2 = w[i - 2];
+      const a = hash[0];
+      const e = hash[4];
+      const temp1 =
+        hash[7] +
+        (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25)) +
+        ((e & hash[5]) ^ (~e & hash[6])) +
+        k[i] +
+        (w[i] =
+          i < 16
+            ? w[i]
+            : (w[i - 16] +
+                (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3)) +
+                w[i - 7] +
+                (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))) |
+              0);
+      const temp2 =
+        (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22)) +
+        ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
+      hash[7] = hash[6];
+      hash[6] = hash[5];
+      hash[5] = hash[4];
+      hash[4] = (hash[3] + temp1) | 0;
+      hash[3] = hash[2];
+      hash[2] = hash[1];
+      hash[1] = hash[0];
+      hash[0] = (temp1 + temp2) | 0;
+    }
+    for (let i = 0; i < 8; i++) hash[i] = (hash[i] + oldHash[i]) | 0;
+  }
+  for (let i = 0; i < 8; i++) {
+    for (let j = 3; j + 1; j--) {
+      const b = (hash[i] >> (j * 8)) & 255;
+      result += (b < 16 ? '0' : '') + b.toString(16);
+    }
+  }
+  return result;
+}
+
 async function sha256Hex(input: string): Promise<string> {
-  const bytes = new TextEncoder().encode(input);
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const bytes = new TextEncoder().encode(input);
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  return fallbackSha256Hex(unescape(encodeURIComponent(input)));
 }
 
 async function hashPasswordClient(password: string): Promise<string> {
-  const saltBytes = crypto.getRandomValues(new Uint8Array(12));
-  const salt = Array.from(saltBytes)
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
+  let salt: string;
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    const saltBytes = crypto.getRandomValues(new Uint8Array(12));
+    salt = Array.from(saltBytes)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  } else {
+    salt = Math.random().toString(16).slice(2, 14) + Date.now().toString(16);
+  }
   const hash = await sha256Hex(`${salt}:${password}`);
   return `${salt}:${hash}`;
 }
@@ -141,9 +266,117 @@ async function verifyPasswordClient(password: string, stored: string): Promise<b
 }
 
 function getActiveStaticUserId(): string {
-  const uid = localStorage.getItem(STATIC_SESSION_KEY);
+  if (isFirebaseAuthSupported()) {
+    const fbUid = firebaseAuth.currentUser?.uid;
+    if (fbUid) return fbUid;
+    throw new Error('Authentication required');
+  }
+  const uid = safeGetItem(STATIC_SESSION_KEY);
   if (!uid) throw new Error('Authentication required');
   return uid;
+}
+
+async function waitForFirebaseUser(): Promise<FirebaseUser | null> {
+  if (typeof firebaseAuth.authStateReady === 'function') {
+    await firebaseAuth.authStateReady();
+    return firebaseAuth.currentUser;
+  }
+  return new Promise((resolve) => {
+    const unsub = onAuthStateChanged(firebaseAuth, (user) => {
+      unsub();
+      resolve(user);
+    });
+  });
+}
+
+function ensureFirebaseUserRecord(
+  fbUser: FirebaseUser,
+  overrides?: {
+    name?: string;
+    currency?: CurrencyCode;
+    openingBalance?: number;
+  }
+): { user: UserProfile; settings: UserSettings } {
+  const db = readStaticDb();
+  const uid = fbUser.uid;
+  const now = new Date().toISOString();
+  let user = db.users.find((u) => u.id === uid);
+  let settings = db.userSettings.find((s) => s.userId === uid);
+  let dirty = false;
+
+  const resolvedName =
+    overrides?.name?.trim() ||
+    fbUser.displayName?.trim() ||
+    fbUser.email?.split('@')[0] ||
+    'User';
+  const resolvedEmail = (fbUser.email || '').trim().toLowerCase();
+
+  if (!user) {
+    const currency: CurrencyCode =
+      overrides?.currency && SUPPORTED_CURRENCIES.includes(overrides.currency)
+        ? overrides.currency
+        : 'PKR';
+    user = {
+      id: uid,
+      name: resolvedName,
+      email: resolvedEmail,
+      passwordHash: '',
+      profileImage: fbUser.photoURL || defaultAvatarImg,
+      currency,
+      openingBalance: roundMoney(overrides?.openingBalance || 0),
+      createdAt: fbUser.metadata?.creationTime || now,
+    };
+    db.users.push(user);
+    db.notifications.push({
+      id: genId('notif'),
+      userId: uid,
+      title: 'Welcome to PennyWise AI',
+      message:
+        'Your personal finance workspace is ready. Log your first income or expense, or create a monthly budget.',
+      notificationType: 'monthly_summary',
+      isRead: false,
+      createdAt: now,
+    });
+    dirty = true;
+  } else {
+    if (overrides?.name?.trim() && user.name !== overrides.name.trim()) {
+      user.name = overrides.name.trim();
+      dirty = true;
+    }
+    if (resolvedEmail && user.email !== resolvedEmail) {
+      user.email = resolvedEmail;
+      dirty = true;
+    }
+    if (!user.profileImage && fbUser.photoURL) {
+      user.profileImage = fbUser.photoURL;
+      dirty = true;
+    }
+  }
+
+  if (!settings) {
+    settings = {
+      id: genId('set'),
+      userId: uid,
+      theme: 'light',
+      currency: user.currency || 'PKR',
+      language: 'en',
+      notificationPreferences: {
+        budgetAlerts: true,
+        billReminders: true,
+        goalReminders: true,
+        recurringReminders: true,
+        monthlySummary: true,
+      },
+    };
+    db.userSettings.push(settings);
+    dirty = true;
+  }
+
+  if (dirty) {
+    writeStaticDb(db);
+  }
+
+  return { user: sanitizeStaticUser(user), settings };
 }
 
 function sanitizeStaticUser(u: StaticStoredUser): UserProfile {
@@ -395,6 +628,15 @@ function staticParseVoice(transcript: string): VoiceParseResult {
 // ==================== SERVER REQUEST WITH AUTO STATIC FALLBACK ====================
 
 async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
+  if (
+    typeof window !== 'undefined' &&
+    (window.location.protocol === 'file:' || window.location.protocol === 'content:')
+  ) {
+    backendMode = 'static';
+  }
+  if (isFirebaseAuthSupported() && !url.startsWith('/api/ai/')) {
+    throw new Error('__USE_STATIC__');
+  }
   if (backendMode === 'static') {
     throw new Error('__USE_STATIC__');
   }
@@ -423,8 +665,14 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
   }
 
   const contentType = res.headers.get('content-type') || '';
-  if (res.status === 404 || !contentType.includes('application/json')) {
-    backendMode = 'static';
+  if (
+    res.status === 404 ||
+    (res.status === 401 && isFirebaseAuthSupported()) ||
+    !contentType.includes('application/json')
+  ) {
+    if (res.status === 404 || !contentType.includes('application/json')) {
+      backendMode = 'static';
+    }
     throw new Error('__USE_STATIC__');
   }
 
@@ -458,7 +706,12 @@ export const api = {
           const res = await request<{ user: UserProfile; settings: UserSettings }>('/api/auth/me');
           return { ...res, user: normalizeUser(res.user) };
         },
-        () => {
+        async () => {
+          if (isFirebaseAuthSupported()) {
+            const fbUser = await waitForFirebaseUser();
+            if (!fbUser) throw new Error('Authentication required');
+            return ensureFirebaseUserRecord(fbUser);
+          }
           const uid = getActiveStaticUserId();
           const db = readStaticDb();
           const user = db.users.find((u) => u.id === uid);
@@ -479,17 +732,47 @@ export const api = {
           return { ...res, user: normalizeUser(res.user) };
         },
         async () => {
+          if (isFirebaseAuthSupported()) {
+            try {
+              const cred = await signInWithEmailAndPassword(
+                firebaseAuth,
+                email.trim(),
+                password
+              );
+              const token = await cred.user.getIdToken();
+              setInMemoryToken(token);
+              const { user, settings } = ensureFirebaseUserRecord(cred.user);
+              return { user, settings, token };
+            } catch (err) {
+              throw mapFirebaseAuthError(err);
+            }
+          }
           const normEmail = email.trim().toLowerCase();
           const db = readStaticDb();
           const user = db.users.find((u) => u.email === normEmail);
           if (!user || !(await verifyPasswordClient(password, user.passwordHash))) {
             throw new Error('Invalid email or password.');
           }
-          localStorage.setItem(STATIC_SESSION_KEY, user.id);
+          safeSetItem(STATIC_SESSION_KEY, user.id);
           const settings = db.userSettings.find((s) => s.userId === user.id)!;
           return { user: sanitizeStaticUser(user), settings, token: 'static-session' };
         }
       ),
+
+    loginWithGoogle: async () => {
+      if (!isFirebaseAuthSupported()) {
+        throw new Error('Google sign-in requires an online HTTP/HTTPS browser session.');
+      }
+      try {
+        const cred = await signInWithPopup(firebaseAuth, googleAuthProvider);
+        const token = await cred.user.getIdToken();
+        setInMemoryToken(token);
+        const { user, settings } = ensureFirebaseUserRecord(cred.user);
+        return { user, settings, token };
+      } catch (err) {
+        throw mapFirebaseAuthError(err);
+      }
+    },
 
     signup: (payload: {
       name: string;
@@ -513,6 +796,27 @@ export const api = {
           if (name.length < 2) throw new Error('Name must be at least 2 characters.');
           if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Invalid email address.');
           if (payload.password.length < 6) throw new Error('Password must be at least 6 characters.');
+
+          if (isFirebaseAuthSupported()) {
+            try {
+              const cred = await createUserWithEmailAndPassword(
+                firebaseAuth,
+                email,
+                payload.password
+              );
+              await updateFirebaseProfile(cred.user, { displayName: name }).catch(() => {});
+              const token = await cred.user.getIdToken();
+              setInMemoryToken(token);
+              const { user, settings } = ensureFirebaseUserRecord(cred.user, {
+                name,
+                currency: payload.currency || 'PKR',
+                openingBalance: payload.openingBalance || 0,
+              });
+              return { user, settings, token };
+            } catch (err) {
+              throw mapFirebaseAuthError(err);
+            }
+          }
 
           const db = readStaticDb();
           if (db.users.some((u) => u.email === email)) {
@@ -558,7 +862,7 @@ export const api = {
             createdAt: now,
           });
           writeStaticDb(db);
-          localStorage.setItem(STATIC_SESSION_KEY, uid);
+          safeSetItem(STATIC_SESSION_KEY, uid);
           return { user: sanitizeStaticUser(newUser), settings, token: 'static-session' };
         }
       ),
@@ -569,8 +873,11 @@ export const api = {
           await request('/api/auth/logout', { method: 'POST' });
           setInMemoryToken(null);
         },
-        () => {
-          localStorage.removeItem(STATIC_SESSION_KEY);
+        async () => {
+          if (isFirebaseAuthSupported()) {
+            await signOut(firebaseAuth).catch(() => {});
+          }
+          safeRemoveItem(STATIC_SESSION_KEY);
           setInMemoryToken(null);
         }
       ),
@@ -578,13 +885,32 @@ export const api = {
     forgotPassword: (email: string) =>
       withStaticFallback(
         () =>
-          request<{ ok: boolean; message: string; previewResetCode?: string }>(
-            '/api/auth/forgot-password',
-            { method: 'POST', body: JSON.stringify({ email }) }
-          ),
+          request<{
+            ok: boolean;
+            message: string;
+            previewResetCode?: string;
+            usesEmailLink?: boolean;
+          }>('/api/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) }),
         async () => {
+          const cleanEmail = email.trim();
+          if (isFirebaseAuthSupported()) {
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+              throw new Error('Please enter a valid email address.');
+            }
+            try {
+              await sendPasswordResetEmail(firebaseAuth, cleanEmail);
+              return {
+                ok: true,
+                usesEmailLink: true,
+                message:
+                  'Password reset link sent to your email. Please check your inbox and spam folder.',
+              };
+            } catch (err) {
+              throw mapFirebaseAuthError(err);
+            }
+          }
           const db = readStaticDb();
-          const user = db.users.find((u) => u.email === email.trim().toLowerCase());
+          const user = db.users.find((u) => u.email === cleanEmail.toLowerCase());
           if (!user) {
             return {
               ok: true,
@@ -644,12 +970,19 @@ export const api = {
           });
           return { user: normalizeUser(res.user) };
         },
-        () => {
+        async () => {
           const uid = getActiveStaticUserId();
           const db = readStaticDb();
           const user = db.users.find((u) => u.id === uid);
           if (!user) throw new Error('User not found');
-          if (payload.name !== undefined) user.name = payload.name.trim();
+          if (payload.name !== undefined) {
+            user.name = payload.name.trim();
+            if (isFirebaseAuthSupported() && firebaseAuth.currentUser) {
+              await updateFirebaseProfile(firebaseAuth.currentUser, {
+                displayName: user.name,
+              }).catch(() => {});
+            }
+          }
           if (payload.currency && SUPPORTED_CURRENCIES.includes(payload.currency)) {
             user.currency = payload.currency;
             const s = db.userSettings.find((st) => st.userId === uid);
@@ -690,8 +1023,15 @@ export const api = {
           await request('/api/auth/account', { method: 'DELETE' });
           setInMemoryToken(null);
         },
-        () => {
+        async () => {
           const uid = getActiveStaticUserId();
+          if (isFirebaseAuthSupported() && firebaseAuth.currentUser) {
+            try {
+              await deleteUser(firebaseAuth.currentUser);
+            } catch (err) {
+              throw mapFirebaseAuthError(err);
+            }
+          }
           const db = readStaticDb();
           db.users = db.users.filter((u) => u.id !== uid);
           db.transactions = db.transactions.filter((t) => t.userId !== uid);
@@ -702,7 +1042,7 @@ export const api = {
           db.userSettings = db.userSettings.filter((s) => s.userId !== uid);
           db.recurringRules = db.recurringRules.filter((r) => r.userId !== uid);
           writeStaticDb(db);
-          localStorage.removeItem(STATIC_SESSION_KEY);
+          safeRemoveItem(STATIC_SESSION_KEY);
           setInMemoryToken(null);
         }
       ),

@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { ArrowRight, Eye, EyeOff, KeyRound, Lock, Mail, Moon, Sun, User as UserIcon } from 'lucide-react';
+import { ArrowRight, Download, Eye, EyeOff, KeyRound, Lock, Mail, Moon, Sun, User as UserIcon } from 'lucide-react';
 import { CurrencyCode, SUPPORTED_CURRENCIES, ThemeMode, UserProfile, UserSettings } from '../types';
 import { CURRENCY_MAP } from '../utils/currencies';
 import { api } from '../services/api';
+import { isFirebaseAuthSupported } from '../firebase';
 import authHeroImg from '../assets/images/auth_hero_fintech_1796235594678.jpg';
 
 type AuthMode = 'login' | 'signup' | 'forgot' | 'reset';
@@ -24,12 +25,30 @@ export function AuthView({ theme, onToggleTheme, onAuthenticated, onNotify }: Au
   const [openingBalance, setOpeningBalance] = useState('0');
   const [resetCode, setResetCode] = useState('');
   const [issuedCodeHint, setIssuedCodeHint] = useState<string | null>(null);
+  const [resetEmailNotice, setResetEmailNotice] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const handleGoogleSignIn = async () => {
+    setError(null);
+    setResetEmailNotice(null);
+    setSubmitting(true);
+    try {
+      const res = await api.auth.loginWithGoogle();
+      onNotify('success', `Welcome, ${res.user.name}.`);
+      onAuthenticated(res.user, res.settings);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google sign-in failed';
+      setError(msg);
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setResetEmailNotice(null);
     setSubmitting(true);
 
     try {
@@ -49,9 +68,14 @@ export function AuthView({ theme, onToggleTheme, onAuthenticated, onNotify }: Au
         onAuthenticated(res.user, res.settings);
       } else if (mode === 'forgot') {
         const res = await api.auth.forgotPassword(email);
-        setIssuedCodeHint(res.previewResetCode || null);
         onNotify('success', res.message);
-        setMode('reset');
+        if (res.usesEmailLink) {
+          setResetEmailNotice(res.message);
+          setMode('login');
+        } else {
+          setIssuedCodeHint(res.previewResetCode || null);
+          setMode('reset');
+        }
       } else if (mode === 'reset') {
         const res = await api.auth.resetPassword(email, resetCode, password);
         onNotify('success', res.message);
@@ -80,14 +104,28 @@ export function AuthView({ theme, onToggleTheme, onAuthenticated, onNotify }: Au
             <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
             <span className="whitespace-nowrap shrink-0">Multi-Currency PKR Ready</span>
           </div>
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-          >
-            {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-            <span>{theme === 'dark' ? 'Light mode' : 'Dark mode'}</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {typeof window !== 'undefined' &&
+              window.location.protocol !== 'file:' &&
+              window.location.protocol !== 'content:' && (
+                <a
+                  href={`${import.meta.env.BASE_URL}pennywise-ai-offline.html`}
+                  download="PennyWise-AI-Offline.html"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/40 text-xs font-medium text-[#14243A] dark:text-emerald-300 hover:bg-emerald-100/80 dark:hover:bg-emerald-900/50 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#16A878]" />
+                  <span>Offline HTML</span>
+                </a>
+              )}
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+            >
+              {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+              <span>{theme === 'dark' ? 'Light mode' : 'Dark mode'}</span>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -192,6 +230,12 @@ export function AuthView({ theme, onToggleTheme, onAuthenticated, onNotify }: Au
           {error && (
             <div className="mb-4 px-3.5 py-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
               {error}
+            </div>
+          )}
+
+          {resetEmailNotice && (
+            <div className="mb-4 px-3.5 py-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-800 dark:text-emerald-300">
+              {resetEmailNotice}
             </div>
           )}
 
@@ -351,6 +395,43 @@ export function AuthView({ theme, onToggleTheme, onAuthenticated, onNotify }: Au
               </span>
               <ArrowRight className="w-4 h-4" />
             </button>
+
+            {(mode === 'login' || mode === 'signup') && isFirebaseAuthSupported() && (
+              <>
+                <div className="relative flex items-center py-1">
+                  <div className="flex-grow border-t border-slate-200 dark:border-slate-700" />
+                  <span className="mx-3 text-[11px] font-medium text-slate-400">or</span>
+                  <div className="flex-grow border-t border-slate-200 dark:border-slate-700" />
+                </div>
+
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={handleGoogleSignIn}
+                  className="w-full py-2.5 px-5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-[#14243A] dark:text-slate-100 text-sm font-semibold inline-flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60 cursor-pointer"
+                >
+                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="#4285F4"
+                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                    />
+                  </svg>
+                  <span>Continue with Google</span>
+                </button>
+              </>
+            )}
 
             {(mode === 'forgot' || mode === 'reset') && (
               <button

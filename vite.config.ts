@@ -5,6 +5,7 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(({mode}) => {
+  const singleFile = process.env.VITE_SINGLE_FILE === 'true';
   const repoName = process.env.GITHUB_REPOSITORY?.split('/')[1];
   const rawBase =
     process.env.VITE_BASE_PATH ||
@@ -12,7 +13,21 @@ export default defineConfig(({mode}) => {
   const prodBase = `/${rawBase.replace(/^\/+|\/+$/g, '')}/`.replace('//', '/');
 
   return {
-    base: mode === 'production' ? prodBase : '/',
+    base: singleFile ? './' : mode === 'production' ? prodBase : '/',
+    build: singleFile
+      ? {
+          outDir: 'dist-single',
+          emptyOutDir: true,
+          copyPublicDir: false,
+          assetsInlineLimit: 100 * 1024 * 1024,
+          cssCodeSplit: false,
+          rolldownOptions: {
+            output: {
+              codeSplitting: false,
+            },
+          },
+        }
+      : undefined,
     plugins: [
       react(),
       tailwindcss(),
@@ -23,7 +38,7 @@ export default defineConfig(({mode}) => {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
         closeBundle(error?: Error): void {
-          if (error) {
+          if (error || singleFile) {
             return;
           }
           const distDir = path.resolve(__dirname, 'dist');
